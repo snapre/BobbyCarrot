@@ -1,0 +1,5 @@
+{
+  "rewrites": [
+    { "source": "/editor/:path*", "destination": "/index.html" }
+  ]
+}
