@@ -1,4 +1,3 @@
-import { loadAssetManifest } from './assets';
 import { trackAnalyticsEvent, trackGameOver, trackGameStart, trackGameWin } from './analytics';
 import { audio } from './audio';
 import { soundForGameEvent } from './audioEvents';
@@ -18,14 +17,13 @@ import {
   type SaveActionResult,
 } from './saveSystem';
 import { GameSimulation } from './simulation';
-import { SpriteLoader } from './sprites';
 import { gameStateFromLevelDefinition } from './stateFactory';
 import { VirtualJoystick } from './touchControls';
 import { t } from './i18n';
 import type { GameAction } from './actions';
 import type { GameState } from './types';
 
-const FALLBACK_DEATH_ANIMATION_SECONDS = 0.8;
+const DEATH_ANIMATION_SECONDS = 0.8;
 const DEATH_RESTART_DELAY_SECONDS = 2;
 
 export interface BrowserGameRuntimeOptions {
@@ -37,7 +35,6 @@ export interface BrowserGameRuntimeOptions {
 }
 
 export class BrowserGameRuntime {
-  private sprites?: SpriteLoader;
   private renderer?: Renderer;
   private joystick?: VirtualJoystick;
   private input?: BrowserInputManager;
@@ -47,7 +44,6 @@ export class BrowserGameRuntime {
   private currentMap: string;
   private currentCommunityId: string | null = null;
   private deathTimer = 0;
-  private deathAnimationDuration = FALLBACK_DEATH_ANIMATION_SECONDS;
   private loadingLevel = false;
   private saveSlot: GameSaveSlot | null = loadGameSave();
   private autoSaveSignature = '';
@@ -62,10 +58,6 @@ export class BrowserGameRuntime {
   }
 
   async start() {
-    const manifest = await loadAssetManifest();
-    this.sprites = new SpriteLoader(manifest);
-    await this.sprites.preloadAll();
-    this.deathAnimationDuration = this.sprites.getAnimationDuration('bobby', 'dead') ?? FALLBACK_DEATH_ANIMATION_SECONDS;
     this.joystick = new VirtualJoystick();
     this.input = new BrowserInputManager((action) => {
       void this.dispatch(action);
@@ -92,12 +84,14 @@ export class BrowserGameRuntime {
     if (this.animationFrame) cancelAnimationFrame(this.animationFrame);
     this.input?.unbindKeyboard();
     this.joystick?.destroy();
+    this.renderer?.dispose();
+    audio.stopBgMusic();
     window.removeEventListener('pagehide', this.handlePageHide);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
   }
 
   private async dispatch(action: GameAction) {
-    if (!this.simulation) return;
+    if (!this.simulation || this.renderer?.isDialogOpen()) return;
 
     if (this.simulation.status() === 'playing' && !this.simulation.isMoving()) {
       this.simulation.state.animation.idleElapsed = 0;
@@ -200,15 +194,16 @@ export class BrowserGameRuntime {
   }
 
   private createRenderer(state: GameState) {
-    if (!this.sprites) throw new Error('Sprites must be loaded before the renderer starts');
-    this.renderer = new Renderer(state, this.options.container, this.sprites, () => {
+    this.renderer = new Renderer(state, this.options.container, () => {
       void this.dispatch({ type: 'advance' });
     }, {
-      shell: 'device',
-      showEditorLink: true,
+      onMove: direction => void this.dispatch({ type: 'move', direction }),
       audioControls: {
         isMuted: () => audio.isMuted(),
         onToggleMute: () => audio.toggleMute(),
+        isMusicMuted: () => audio.isMusicMuted(),
+        onToggleMusic: () => audio.toggleMusicMute(),
+        tap: () => audio.play('tap'),
       },
       savePanel: {
         initialSlot: this.saveSlot,
@@ -306,20 +301,24 @@ export class BrowserGameRuntime {
     const dt = Math.min((now - this.lastFrameTime) / 1000, 0.05);
     this.lastFrameTime = now;
 
-    if (this.simulation) {
+    if (this.simulation && !this.renderer?.isDialogOpen()) {
       if (this.simulation.status() === 'dead') {
         this.deathTimer += dt;
         this.simulation.state.animation.deathElapsed = this.deathTimer;
-        this.renderer?.setDeathOverlayVisible(this.deathTimer >= this.deathAnimationDuration);
+        this.renderer?.setDeathOverlayVisible(this.deathTimer >= DEATH_ANIMATION_SECONDS);
         if (this.deathTimer > DEATH_RESTART_DELAY_SECONDS) {
-          void this.loadLevel(this.currentMap);
+          void this.reloadCurrentLevel();
         }
       } else if (this.simulation.status() === 'playing') {
         this.renderer?.setDeathOverlayVisible(false);
         const joystickDirection = this.joystick?.consumeDirection(this.simulation.isMoving());
         if (joystickDirection) this.simulation.dispatch({ type: 'move', direction: joystickDirection });
 
+        const moving = this.simulation.isMoving();
         const step = this.simulation.update(dt);
+        if (moving && !this.simulation.isMoving() && step.status === 'playing') {
+          audio.play('move');
+        }
         for (const event of step.events) {
           const sound = soundForGameEvent(event);
           if (sound) audio.play(sound);

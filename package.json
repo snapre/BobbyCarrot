@@ -22,7 +22,11 @@
     "validate:levels": "npm run build:tools && node dist-tools/validate-levels.js"
   },
   "devDependencies": {
+    "@types/three": "0.180.0",
     "typescript": "^5.7.2",
     "vite": "^6.0.5"
+  },
+  "dependencies": {
+    "three": "0.180.0"
   }
 }

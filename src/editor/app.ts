@@ -1281,11 +1281,6 @@ class LevelEditor {
 
   private async startPlaytest() {
     this.stopPlaytest();
-    if (!this.sprites) {
-      this.sprites = new SpriteLoader(await loadAssetManifest());
-      await this.sprites.preloadAll();
-    }
-
     const overlay = document.createElement('div');
     overlay.className = 'editor-playtest';
     overlay.innerHTML = `
@@ -1301,7 +1296,7 @@ class LevelEditor {
     let state = gameStateFromLevelDefinition(this.document.level);
     let simulation = new GameSimulation(state);
     const stage = q<HTMLElement>(overlay, '.editor-playtest__stage');
-    const renderer = new Renderer(state, stage, this.sprites, () => this.stopPlaytest());
+    const renderer = new Renderer(state, stage, () => this.stopPlaytest());
     let last = performance.now();
 
     const keyHandler = (event: KeyboardEvent) => {
@@ -1345,6 +1340,7 @@ class LevelEditor {
     if (!this.playtest) return;
     cancelAnimationFrame(this.playtest.raf);
     window.removeEventListener('keydown', this.playtest.keyHandler);
+    this.playtest.renderer.dispose();
     this.playtest.overlay.remove();
     this.playtest = undefined;
   }
