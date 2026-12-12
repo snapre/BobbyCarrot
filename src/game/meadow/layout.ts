@@ -4,9 +4,12 @@ import { isWalkableTileId } from '../walkability';
 export function boardOf(state: GameState) {
   const { cols, data } = state.tilemap;
   const walls = new Set<number>();
+  const beds = new Set<number>();
   for (const e of state.entities) {
-    if (e.kind === 'wall' && !e.dead)
-      walls.add(Math.round(e.pos.y / state.tileSize) * cols + Math.round(e.pos.x / state.tileSize));
+    const cell = Math.round(e.pos.y / state.tileSize) * cols + Math.round(e.pos.x / state.tileSize);
+    if (e.kind === 'wall' && !e.dead) walls.add(cell);
+    // Harvested carrots retain their positions in the save.
+    if (e.kind === 'carrot') beds.add(cell);
   }
   const cells = data.flatMap((id, i) =>
     isWalkableTileId(id) || walls.has(i) ? [{ x: i % cols, z: Math.floor(i / cols), wall: walls.has(i) }] : [],
@@ -26,7 +29,7 @@ export function boardOf(state: GameState) {
     const i = z * cols + x;
     return walls.has(i) ? 'wall' : isWalkableTileId(data[i]) ? 'path' : 'grass';
   }
-  return { cells, minX, maxX, minZ, maxZ, kind };
+  return { cells, minX, maxX, minZ, maxZ, kind, planted: (x: number, z: number) => beds.has(z * cols + x) };
 }
 export type Board = ReturnType<typeof boardOf>;
 

@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { GameState } from '../types';
-import { Shapes, tau } from './shapes';
+import { randomSequence, Shapes, tau } from './shapes';
 import { createRabbit } from './rabbit';
 import { createMechanisms } from './mechanisms';
 
@@ -53,6 +53,53 @@ export function carrotGeometry() {
   return mergeGeometries(pieces).translate(0, -0.055, 0);
 }
 
+// One continuous profile from loose topsoil down to the shaded root cavity.
+// The carrot hides the opening until it is picked.
+function plantingHoleGeometry() {
+  const profile = [
+    [0.38, -0.062, 0x855039],
+    [0.325, -0.012, 0xb37446],
+    [0.27, 0.036, 0xd7975e],
+    [0.223, 0.047, 0xe0a16b],
+    [0.192, 0.022, 0x995336],
+    [0.173, -0.047, 0x743a27],
+    [0.129, -0.125, 0x442332],
+    [0, -0.166, 0x29182a],
+  ];
+  const rim = new T.LatheGeometry(
+    profile.map(([radius, y]) => new T.Vector2(radius, y)),
+    32,
+  );
+  const pos = rim.attributes.position;
+  const colors = new T.BufferAttribute(new Float32Array(pos.count * 3), 3);
+  const dye = new T.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const a = rim.attributes.uv.getX(i) * tau;
+    const ripple = 0.056 * Math.sin(5 * a) + 0.037 * Math.cos(9 * a + 1) + 0.019 * Math.sin(13 * a);
+    const [r, y, tint] = profile[i % profile.length];
+    pos.setXYZ(i, pos.getX(i) * (1 + ripple), y + ripple * r * 0.6, pos.getZ(i) * (1 + ripple));
+    dye.setHex(tint).multiplyScalar(1 + ripple * 1.8);
+    colors.setXYZ(i, dye.r, dye.g, dye.b);
+  }
+  rim.setAttribute('color', colors);
+  const pieces: T.BufferGeometry[] = [rim];
+  const rng = randomSequence(41);
+  for (let i = 0; i < 10; i++) {
+    const a = i * 2.4 + rng() * 0.38;
+    const d = 0.269 + rng() * 0.132;
+    const s = 0.019 + rng() * 0.033;
+    const clod = new T.SphereGeometry(1, 7, 5)
+      .scale(s * 1.2, s * 0.8, s)
+      .rotateY(a)
+      .translate(d * Math.sin(a), Math.max(-0.031, 0.03 - (d - 0.27) * 0.84), d * Math.cos(a));
+    const rgb = new T.BufferAttribute(new Float32Array(clod.attributes.position.count * 3), 3);
+    dye.setHex(i % 2 ? 0xad673c : 0xe2a065);
+    for (let j = 0; j < rgb.count; j++) rgb.setXYZ(j, dye.r, dye.g, dye.b);
+    pieces.push(clod.setAttribute('color', rgb));
+  }
+  return mergeGeometries(pieces);
+}
+
 function gateway() {
   const root = new T.Group();
   const arch = new Shapes();
@@ -95,11 +142,7 @@ function shadowStamp() {
       varying vec2 vUv;
       void main() {
         vUv = uv;
-        vec4 p = vec4(position,1.);
-        #ifdef USE_INSTANCING
-          p = instanceMatrix * p;
-        #endif
-        gl_Position = projectionMatrix*modelViewMatrix*p;
+        gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.);
       }`,
     fragmentShader: `
       varying vec2 vUv;
@@ -114,16 +157,29 @@ export function createActors(parent: T.Group, state: GameState) {
   const bunny = createRabbit();
   const devices = createMechanisms(state);
   parent.add(bunny.root, devices.root);
-  const carrots = state.entities.filter((e) => e.kind === 'carrot' && !e.dead);
+  const carrots = state.entities
+    .filter((e) => e.kind === 'carrot')
+    .map((entity) => ({
+      entity,
+      x: Math.round(entity.pos.x / state.tileSize),
+      z: Math.round(entity.pos.y / state.tileSize),
+      // Loading an already harvested plot must not replay the pickup effect.
+      pickedAt: entity.dead ? -Infinity : undefined,
+    }));
+  const soil = new T.InstancedMesh(
+    plantingHoleGeometry(),
+    new T.MeshLambertMaterial({ vertexColors: true }),
+    carrots.length,
+  );
+  soil.receiveShadow = true;
+  const placement = new T.Matrix4();
+  carrots.forEach(({ x, z }, i) => {
+    soil.setMatrixAt(i, placement.makeRotationY(i * 2.4).setPosition(x, 0, z));
+  });
   const crop = new T.InstancedMesh(carrotGeometry(), new T.MeshLambertMaterial({ vertexColors: true }), carrots.length);
   crop.castShadow = true;
   crop.frustumCulled = false;
-  const shadows = new T.InstancedMesh(
-    new T.PlaneGeometry(1, 1).rotateX(-Math.PI / 2),
-    shadowStamp(),
-    carrots.length + 1,
-  );
-  shadows.frustumCulled = false;
+  const shadow = new T.Mesh(new T.PlaneGeometry(1.05, 0.83).rotateX(-Math.PI / 2), shadowStamp());
   const gates = state.entities
     .filter((e) => !e.dead && (e.kind === 'channel' || e.kind === 'goal'))
     .map((e) => {
@@ -139,16 +195,8 @@ export function createActors(parent: T.Group, state: GameState) {
   );
   const spark = new T.InstancedMesh(new T.OctahedronGeometry(0.065), new T.MeshBasicMaterial({ color: 0xfff899 }), 96);
   spark.frustumCulled = false;
-  parent.add(shadows, crop, spark);
-  const pop = new Map<number, number>();
+  parent.add(shadow, soil, crop, spark);
   const pose = new T.Object3D();
-  function shadow(index: number, x: number, y: number, z: number, r: number) {
-    pose.position.set(x, y + 0.016, z);
-    pose.rotation.set(0, 0, 0);
-    pose.scale.set(r, 1, 0.79 * r);
-    pose.updateMatrix();
-    shadows.setMatrixAt(index, pose.matrix);
-  }
   function glitter(x: number, y: number, z: number, t: number) {
     if (spark.count >= 96) return;
     pose.position.set(x, y, z);
@@ -168,15 +216,13 @@ export function createActors(parent: T.Group, state: GameState) {
     }
     bunny.root.position.set(px, lift + 0.012, pz);
     bunny.update(state, time, dt);
-    shadow(0, px, lift, pz, 1.05);
+    shadow.position.set(px, lift + 0.016, pz);
     crop.count = spark.count = 0;
-    shadows.count = 1;
-    for (const e of carrots) {
-      const x = Math.round(e.pos.x / state.tileSize),
-        z = Math.round(e.pos.y / state.tileSize);
-      if (e.dead) {
-        if (!pop.has(e.id)) pop.set(e.id, time);
-        const t = (time - pop.get(e.id)!) / 0.52;
+    for (const plot of carrots) {
+      const { x, z } = plot;
+      if (plot.entity.dead) {
+        plot.pickedAt ??= time;
+        const t = (time - plot.pickedAt) / 0.52;
         if (t < 1)
           for (let i = 0; i < 10; i++) {
             const a = (i * tau) / 10;
@@ -189,11 +235,9 @@ export function createActors(parent: T.Group, state: GameState) {
           }
         continue;
       }
-      const cycle = time * 2.76 + x * 0.83 + z * 0.6;
-      shadow(shadows.count++, x, 0.002, z + 0.042, 0.836);
-      pose.position.set(x, 0.387 + 0.031 * Math.sin(cycle), z + 0.224);
-      pose.rotation.set(-0.85, 0.08, -0.554 + 0.06 * Math.cos(cycle));
-      pose.scale.setScalar(1.056);
+      pose.position.set(x, 0.149, z);
+      pose.rotation.set(0, Math.sin(x * 5 + z * 3) * 0.32, 0);
+      pose.scale.set(1.18, 1.26, 1.18);
       pose.updateMatrix();
       crop.setMatrixAt(crop.count++, pose.matrix);
     }
@@ -213,6 +257,6 @@ export function createActors(parent: T.Group, state: GameState) {
         );
       }
     }
-    for (const mesh of [crop, shadows, spark]) mesh.instanceMatrix.needsUpdate = true;
+    for (const mesh of [crop, spark]) mesh.instanceMatrix.needsUpdate = true;
   };
 }

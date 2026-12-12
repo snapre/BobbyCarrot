@@ -47,6 +47,8 @@ function fieldMask(view: View, board: Board, shadows: Shade[], seed: number) {
           dz = Math.abs(z - v);
         const cut = Math.hypot(Math.max(0, dx - 0.34), Math.max(0, dz - 0.34));
         pixels[k + 2] = byte(0.7 + (0.137 - cut) * 7 + fringe * 0.92);
+        // Cut through the trail under each raised soil rim to expose the bowl.
+        if (dx * dx + dz * dz < 0.23 ** 2 && board.planted(u, v)) pixels[k] = 0;
       }
       pixels[k + 3] = 255;
     }
